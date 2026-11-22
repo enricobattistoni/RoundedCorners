@@ -467,6 +467,63 @@ void test_corner_panel_lifecycle(void) {
     [delegate invalidateLayoutAndRebuild];
     assert(wins.count == NSScreen.screens.count * 4);
 
+    // Verify in-place window pooling/reuse when changing radius with same corner count (30 -> 35)
+    NSArray<NSWindow *> *snapshotWins = [wins copy];
+    gc[@"radius"] = @(35);
+    [delegate setGenericConfig:gc];
+    [delegate invalidateLayoutAndRebuild];
+    assert(wins.count == snapshotWins.count);
+    for (NSUInteger idx = 0; idx < wins.count; idx++) {
+        assert([snapshotWins containsObject:wins[idx]]);
+        assert(wins[idx].frame.size.width == 35.0);
+        assert(wins[idx].frame.size.height == 35.0);
+        assert([wins[idx].contentView isKindOfClass:[CornerView class]]);
+        assert(wins[idx].contentView.layer.contents != nil);
+    }
+
+    // Verify CornerImage cache hit & pixel orientation for all 4 corners against reference CAShapeLayer
+    for (int i = 0; i < 4; i++) {
+        id imgA = CornerImage(20.0, 2.0, i);
+        id imgB = CornerImage(20.0, 2.0, i);
+        assert(imgA != nil && imgA == imgB);
+
+        CGFloat r = 20.0;
+        CornerView *cv = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, r, r)];
+        [cv configureWithRadius:r scale:1.0 cornerIndex:i];
+
+        CAShapeLayer *refLayer = [CAShapeLayer layer];
+        refLayer.frame = CGRectMake(0, 0, r, r);
+        CGMutablePathRef p = CGPathCreateMutable();
+        CGPathAddRect(p, NULL, CGRectMake(0, 0, r, r));
+        CGPathAddEllipseInRect(p, NULL, CGRectMake(
+            kCorners[i].isRight ? -r : 0,
+            kCorners[i].isTop   ? -r : 0,
+            2 * r, 2 * r));
+        refLayer.path = p;
+        CGPathRelease(p);
+        refLayer.fillRule = kCAFillRuleEvenOdd;
+        refLayer.fillColor = NSColor.blackColor.CGColor;
+
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        uint32_t bufCV[400] = {0};
+        uint32_t bufRef[400] = {0};
+        CGContextRef ctxCV = CGBitmapContextCreate(bufCV, 20, 20, 8, 80, cs,
+            (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Host);
+        CGContextRef ctxRef = CGBitmapContextCreate(bufRef, 20, 20, 8, 80, cs,
+            (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Host);
+        CGColorSpaceRelease(cs);
+        [cv.layer renderInContext:ctxCV];
+        [refLayer renderInContext:ctxRef];
+        CGContextRelease(ctxCV);
+        CGContextRelease(ctxRef);
+
+        // Compare all 4 extreme corner pixels (0,0), (19,0), (0,19), (19,19)
+        assert(bufCV[0] == bufRef[0]);
+        assert(bufCV[19] == bufRef[19]);
+        assert(bufCV[19 * 20] == bufRef[19 * 20]);
+        assert(bufCV[19 * 20 + 19] == bufRef[19 * 20 + 19]);
+    }
+
     // 1c. Radius <= 23 pt (e.g. 23 pt, 16 pt): top corners on builtin screens are suppressed
     gc[@"radius"] = @(23);
     [delegate setGenericConfig:gc];

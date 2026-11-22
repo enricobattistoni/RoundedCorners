@@ -83,6 +83,88 @@ static void PinWindow(NSWindow *w) {
     add(conn(), space, (__bridge CFArrayRef)@[@(w.windowNumber)], 7);
 }
 
+static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
+    if (scale <= 0.0) scale = 1.0;
+    NSString *key = [NSString stringWithFormat:@"%.1f_%.2f_%d", r, scale, cornerIdx];
+    static NSCache<NSString *, id> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 64;
+    });
+    id cached = [cache objectForKey:key];
+    if (cached) return cached;
+
+    size_t px = (size_t)ceil(r * scale);
+    if (px == 0) px = 1;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, px, px, 8, px * 4, cs,
+                                             (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Host);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+
+    CGContextScaleCTM(ctx, scale, scale);
+    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, r, r));
+
+    CGRect ellipseRect = CGRectMake(
+        kCorners[cornerIdx].isRight ? -r : 0,
+        kCorners[cornerIdx].isTop   ? -r : 0,
+        2 * r,
+        2 * r
+    );
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    CGContextFillEllipseInRect(ctx, ellipseRect);
+
+    CGImageRef imgRef = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!imgRef) return nil;
+
+    id imgObj = (__bridge_transfer id)imgRef;
+    [cache setObject:imgObj forKey:key];
+    return imgObj;
+}
+
+@interface CornerView : NSView
+- (void)configureWithRadius:(CGFloat)r scale:(CGFloat)scale cornerIndex:(int)cornerIdx;
+@end
+
+@implementation CornerView {
+    id _image;
+    CGFloat _scale;
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
+    }
+    return self;
+}
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
+}
+
+- (void)updateLayer {
+    self.layer.contents = _image;
+    self.layer.contentsScale = _scale;
+}
+
+- (void)configureWithRadius:(CGFloat)r scale:(CGFloat)scale cornerIndex:(int)cornerIdx {
+    if (scale <= 0.0) scale = 1.0;
+    id img = CornerImage(r, scale, cornerIdx);
+    if (_image != img || _scale != scale) {
+        _image = img;
+        _scale = scale;
+        self.layer.contents = _image;
+        self.layer.contentsScale = _scale;
+    }
+}
+
+@end
+
 @interface ScreenMockupView : NSView <NSViewToolTipOwner>
 @property (nonatomic, assign) CornerMask corners;
 @property (nonatomic, assign) BOOL isBuiltin;
@@ -305,27 +387,36 @@ static void PinWindow(NSWindow *w) {
 
 - (void)drawBadgeWithTitle:(NSString *)title rect:(NSRect)rect active:(BOOL)active {
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:5 yRadius:5];
-    NSColor *textColor = nil;
     if (active) {
         [NSColor.controlAccentColor setFill];
         [p fill];
-        textColor = NSColor.whiteColor;
     } else {
         [[NSColor colorWithCalibratedWhite:0.22 alpha:0.85] setFill];
         [p fill];
         [[NSColor colorWithCalibratedWhite:0.35 alpha:1.0] setStroke];
         p.lineWidth = 1.0;
         [p stroke];
-        textColor = [NSColor colorWithCalibratedWhite:0.75 alpha:1.0];
     }
 
-    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.alignment = NSTextAlignmentCenter;
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightBold],
-        NSForegroundColorAttributeName: textColor,
-        NSParagraphStyleAttributeName: style
-    };
+    static NSDictionary *activeAttrs;
+    static NSDictionary *inactiveAttrs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.alignment = NSTextAlignmentCenter;
+        NSFont *font = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
+        activeAttrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: NSColor.whiteColor,
+            NSParagraphStyleAttributeName: style
+        };
+        inactiveAttrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.75 alpha:1.0],
+            NSParagraphStyleAttributeName: style
+        };
+    });
+    NSDictionary *attrs = active ? activeAttrs : inactiveAttrs;
     NSSize textSize = [title sizeWithAttributes:attrs];
     NSRect textRect = NSMakeRect(rect.origin.x,
                                  rect.origin.y + (rect.size.height - textSize.height) / 2.0,
@@ -346,19 +437,23 @@ static void PinWindow(NSWindow *w) {
 
     if (!_displayEnabled) {
         NSString *disabledMsg = @"Corners disabled on this display";
-        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-        style.alignment = NSTextAlignmentCenter;
-        NSDictionary *attrs = @{
-            NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
-            NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.70 alpha:0.9],
-            NSParagraphStyleAttributeName: style
-        };
-        NSSize msgSize = [disabledMsg sizeWithAttributes:attrs];
+        static NSDictionary *disabledAttrs;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+            style.alignment = NSTextAlignmentCenter;
+            disabledAttrs = @{
+                NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.70 alpha:0.9],
+                NSParagraphStyleAttributeName: style
+            };
+        });
+        NSSize msgSize = [disabledMsg sizeWithAttributes:disabledAttrs];
         NSRect msgRect = NSMakeRect(NSMinX(s),
                                     NSMinY(s) + (NSHeight(s) - msgSize.height) / 2.0,
                                     NSWidth(s),
                                     msgSize.height);
-        [disabledMsg drawInRect:msgRect withAttributes:attrs];
+        [disabledMsg drawInRect:msgRect withAttributes:disabledAttrs];
         return;
     }
 
@@ -404,6 +499,7 @@ static void PinWindow(NSWindow *w) {
 
 @implementation D {
     NSMutableArray<NSWindow *> *_wins;
+    NSMutableArray<NSWindow *> *_winPool;
     NSWindow *_prefs;
     NSString *_layout;
 
@@ -423,6 +519,7 @@ static void PinWindow(NSWindow *w) {
     self = [super init];
     if (self) {
         _wins = [NSMutableArray new];
+        _winPool = [NSMutableArray new];
     }
     return self;
 }
@@ -524,6 +621,12 @@ static void PinWindow(NSWindow *w) {
 }
 
 - (NSDictionary *)configForScreenUUID:(NSString *)uuid {
+    if (uuid) {
+        NSDictionary *entry = [self multiConfig][uuid];
+        if (entry && entry[@"enabled"] != nil && entry[@"radius"] != nil && entry[@"corners"] != nil) {
+            return entry;
+        }
+    }
     return [self ensureConfigForScreenUUID:uuid];
 }
 
@@ -650,48 +753,46 @@ static void PinWindow(NSWindow *w) {
         activeCorners &= (CornerBL | CornerBR);
     }
     if (activeCorners == 0) return;
+    if (!_winPool) _winPool = [NSMutableArray new];
     NSRect f = s.frame;
+    CGFloat scale = s.backingScaleFactor > 0.0 ? s.backingScaleFactor : 1.0;
+
     for (int i = 0; i < 4; i++) {
         if (!(activeCorners & kCorners[i].mask)) continue;
         CGFloat x = kCorners[i].isRight ? (NSMaxX(f) - r) : f.origin.x;
         CGFloat y = kCorners[i].isTop   ? (NSMaxY(f) - r) : f.origin.y;
         NSRect rect = NSMakeRect(x, y, r, r);
-        CGRect ellipseRect = CGRectMake(
-            kCorners[i].isRight ? -r : 0,
-            kCorners[i].isTop   ? -r : 0,
-            2 * r,
-            2 * r
-        );
 
-        NSPanel *w = [[NSPanel alloc] initWithContentRect:rect
-            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        if (_winPool.count > 0) {
+            NSWindow *w = _winPool.lastObject;
+            [_winPool removeLastObject];
+            CornerView *v = (CornerView *)w.contentView;
+            [v configureWithRadius:r scale:scale cornerIndex:i];
+            if (!NSEqualRects(w.frame, rect)) {
+                [w setFrame:rect display:NO];
+            }
+            [_wins addObject:w];
+            continue;
+        }
+
+        NSWindow *w = [[NSWindow alloc] initWithContentRect:rect
+            styleMask:NSWindowStyleMaskBorderless
             backing:NSBackingStoreBuffered defer:NO];
         w.releasedWhenClosed = NO;
-        w.floatingPanel = YES;
-        w.hidesOnDeactivate = NO;
         w.opaque = NO;
         w.backgroundColor = NSColor.clearColor;
         w.hasShadow = NO;
         w.ignoresMouseEvents = YES;
         w.sharingType = NSWindowSharingNone;
         w.level = NSScreenSaverWindowLevel;
+        w.animationBehavior = NSWindowAnimationBehaviorNone;
         w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                NSWindowCollectionBehaviorStationary |
                                NSWindowCollectionBehaviorIgnoresCycle |
                                NSWindowCollectionBehaviorFullScreenAuxiliary;
 
-        NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, r, r)];
-        v.wantsLayer = YES;
-        CAShapeLayer *l = [CAShapeLayer layer];
-        CGMutablePathRef p = CGPathCreateMutable();
-        CGPathAddRect(p, NULL, CGRectMake(0, 0, r, r));
-        CGPathAddEllipseInRect(p, NULL, ellipseRect);
-        l.path = p;
-        CGPathRelease(p);
-        l.fillRule = kCAFillRuleEvenOdd;
-        l.fillColor = NSColor.blackColor.CGColor;
-        l.frame = CGRectMake(0, 0, r, r);
-        [v.layer addSublayer:l];
+        CornerView *v = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, r, r)];
+        [v configureWithRadius:r scale:scale cornerIndex:i];
 
         w.contentView = v;
         [w setFrame:rect display:NO];
@@ -719,60 +820,77 @@ static void PinWindow(NSWindow *w) {
 }
 
 - (void)rebuild {
+    if (!_wins) _wins = [NSMutableArray new];
+    if (!_winPool) _winPool = [NSMutableArray new];
+
     BOOL applyToAll = [self applyToAllScreens];
+    NSArray<NSScreen *> *screens = NSScreen.screens;
     NSMutableString *layout = [NSMutableString stringWithFormat:@"mode:%@", applyToAll ? @"all" : @"multi"];
+
+    NSUInteger screenCount = screens.count;
+    NSInteger radii[32];
+    CornerMask masks[32];
+
     if (applyToAll) {
         NSDictionary *gc = [self genericConfig];
-        NSInteger r = [gc[@"radius"] integerValue];
+        NSInteger rawR = [gc[@"radius"] integerValue];
+        NSInteger clampedR = ClampRadius(rawR);
         NSUInteger corners = [gc[@"corners"] unsignedIntegerValue];
-        [layout appendFormat:@":%ld:%lu", (long)r, (unsigned long)corners];
-        for (NSScreen *s in NSScreen.screens) {
+        [layout appendFormat:@":%ld:%lu", (long)rawR, (unsigned long)corners];
+        for (NSUInteger idx = 0; idx < screenCount; idx++) {
+            NSScreen *s = screens[idx];
             uint32_t did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
             [layout appendFormat:@":%u:%@:%f", did, NSStringFromRect(s.frame), s.backingScaleFactor];
+            if (idx < 32) {
+                CornerMask active = (CornerMask)corners;
+                if (CGDisplayIsBuiltin(did) && clampedR <= kDefaultRadius) {
+                    active &= (CornerBL | CornerBR);
+                }
+                radii[idx] = clampedR;
+                masks[idx] = active;
+            }
         }
     } else {
-        for (NSScreen *s in NSScreen.screens) {
+        for (NSUInteger idx = 0; idx < screenCount; idx++) {
+            NSScreen *s = screens[idx];
             uint32_t did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
             NSString *uuid = DisplayUUID(did);
             NSDictionary *entry = [self configForScreenUUID:uuid];
             [layout appendFormat:@":%@:%@:%@:%@:%@:%f", uuid, entry[@"enabled"], entry[@"radius"], entry[@"corners"], NSStringFromRect(s.frame), s.backingScaleFactor];
+            if (idx < 32) {
+                if (![entry[@"enabled"] boolValue]) {
+                    radii[idx] = 0;
+                    masks[idx] = 0;
+                } else {
+                    NSInteger clampedR = ClampRadius([entry[@"radius"] integerValue]);
+                    CornerMask active = (CornerMask)[entry[@"corners"] unsignedIntegerValue];
+                    if (CGDisplayIsBuiltin(did) && clampedR <= kDefaultRadius) {
+                        active &= (CornerBL | CornerBR);
+                    }
+                    radii[idx] = clampedR;
+                    masks[idx] = active;
+                }
+            }
         }
     }
 
     if ([layout isEqualToString:_layout]) return;
     _layout = layout;
 
-    for (NSWindow *w in _wins) [w close];
+    [_winPool addObjectsFromArray:_wins];
     [_wins removeAllObjects];
 
-    if (applyToAll) {
-        NSDictionary *gc = [self genericConfig];
-        NSInteger r = ClampRadius([gc[@"radius"] integerValue]);
-        NSUInteger corners = [gc[@"corners"] unsignedIntegerValue];
-        for (NSScreen *s in NSScreen.screens) {
-            uint32_t did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-            CornerMask activeCorners = (CornerMask)corners;
-            if (CGDisplayIsBuiltin(did) && r <= kDefaultRadius) {
-                activeCorners &= (CornerBL | CornerBR);
-            }
-            [self createCornersForScreen:s radius:r corners:activeCorners];
-        }
-    } else {
-        for (NSScreen *s in NSScreen.screens) {
-            uint32_t did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-            NSString *uuid = DisplayUUID(did);
-            NSDictionary *entry = [self configForScreenUUID:uuid];
-            if (![entry[@"enabled"] boolValue]) {
-                continue;
-            }
-            NSInteger r = ClampRadius([entry[@"radius"] integerValue]);
-            CornerMask corners = (CornerMask)[entry[@"corners"] unsignedIntegerValue];
-            if (CGDisplayIsBuiltin(did) && r <= kDefaultRadius) {
-                corners &= (CornerBL | CornerBR);
-            }
-            [self createCornersForScreen:s radius:r corners:corners];
+    NSUInteger limit = screenCount < 32 ? screenCount : 32;
+    for (NSUInteger idx = 0; idx < limit; idx++) {
+        if (radii[idx] > 0 && masks[idx] != 0) {
+            [self createCornersForScreen:screens[idx] radius:(CGFloat)radii[idx] corners:masks[idx]];
         }
     }
+
+    for (NSWindow *w in _winPool) {
+        [w close];
+    }
+    [_winPool removeAllObjects];
 }
 
 #pragma mark - Window & View Presentation
