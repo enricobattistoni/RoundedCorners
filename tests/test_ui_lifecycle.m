@@ -473,55 +473,63 @@ void test_corner_panel_lifecycle(void) {
     [delegate setGenericConfig:gc];
     [delegate invalidateLayoutAndRebuild];
     assert(wins.count == snapshotWins.count);
+    CGFloat expectedExtent35 = CornerExtentForRadius(35.0);
     for (NSUInteger idx = 0; idx < wins.count; idx++) {
         assert([snapshotWins containsObject:wins[idx]]);
-        assert(wins[idx].frame.size.width == 35.0);
-        assert(wins[idx].frame.size.height == 35.0);
+        assert(wins[idx].frame.size.width == expectedExtent35);
+        assert(wins[idx].frame.size.height == expectedExtent35);
         assert([wins[idx].contentView isKindOfClass:[CornerView class]]);
         assert(wins[idx].contentView.layer.contents != nil);
     }
 
-    // Verify CornerImage cache hit & pixel orientation for all 4 corners against reference CAShapeLayer
+    // Verify CornerImage cache hit, orientation, and continuous curvature for all 4 corners
     for (int i = 0; i < 4; i++) {
         id imgA = CornerImage(20.0, 2.0, i);
         id imgB = CornerImage(20.0, 2.0, i);
         assert(imgA != nil && imgA == imgB);
 
         CGFloat r = 20.0;
-        CornerView *cv = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, r, r)];
+        CGFloat extent = CornerExtentForRadius(r);
+        size_t dim = (size_t)extent;
+        CornerView *cv = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, extent, extent)];
         [cv configureWithRadius:r scale:1.0 cornerIndex:i];
 
-        CAShapeLayer *refLayer = [CAShapeLayer layer];
-        refLayer.frame = CGRectMake(0, 0, r, r);
-        CGMutablePathRef p = CGPathCreateMutable();
-        CGPathAddRect(p, NULL, CGRectMake(0, 0, r, r));
-        CGPathAddEllipseInRect(p, NULL, CGRectMake(
-            kCorners[i].isRight ? -r : 0,
-            kCorners[i].isTop   ? -r : 0,
-            2 * r, 2 * r));
-        refLayer.path = p;
-        CGPathRelease(p);
-        refLayer.fillRule = kCAFillRuleEvenOdd;
-        refLayer.fillColor = NSColor.blackColor.CGColor;
-
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        uint32_t bufCV[400] = {0};
-        uint32_t bufRef[400] = {0};
-        CGContextRef ctxCV = CGBitmapContextCreate(bufCV, 20, 20, 8, 80, cs,
-            (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Host);
-        CGContextRef ctxRef = CGBitmapContextCreate(bufRef, 20, 20, 8, 80, cs,
+        uint32_t *bufCV = calloc(dim * dim, sizeof(uint32_t));
+        assert(bufCV != NULL);
+        CGContextRef ctxCV = CGBitmapContextCreate(bufCV, dim, dim, 8, dim * 4, cs,
             (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Host);
         CGColorSpaceRelease(cs);
+        assert(ctxCV != NULL);
         [cv.layer renderInContext:ctxCV];
-        [refLayer renderInContext:ctxRef];
         CGContextRelease(ctxCV);
-        CGContextRelease(ctxRef);
 
-        // Compare all 4 extreme corner pixels (0,0), (19,0), (0,19), (19,19)
-        assert(bufCV[0] == bufRef[0]);
-        assert(bufCV[19] == bufRef[19]);
-        assert(bufCV[19 * 20] == bufRef[19 * 20]);
-        assert(bufCV[19 * 20 + 19] == bufRef[19 * 20 + 19]);
+        size_t outerRow = kCorners[i].isTop ? 0 : (dim - 1);
+        size_t outerCol = kCorners[i].isRight ? (dim - 1) : 0;
+        size_t innerRow = kCorners[i].isTop ? (dim - 1) : 0;
+        size_t innerCol = kCorners[i].isRight ? 0 : (dim - 1);
+
+        // Outer corner pixel must be opaque black; other 3 extreme corners must be transparent
+        uint32_t outerPx = bufCV[outerRow * dim + outerCol];
+        assert(((outerPx >> 24) & 0xFF) == 255);
+        assert((outerPx & 0x00FFFFFF) == 0);
+        assert(((bufCV[outerRow * dim + innerCol] >> 24) & 0xFF) == 0);
+        assert(((bufCV[innerRow * dim + outerCol] >> 24) & 0xFF) == 0);
+        assert(((bufCV[innerRow * dim + innerCol] >> 24) & 0xFF) == 0);
+
+        // Inner edges opposite the corner must be 100% transparent (no clipping seam)
+        for (size_t k = 0; k < dim; k++) {
+            assert(((bufCV[innerRow * dim + k] >> 24) & 0xFF) == 0);
+            assert(((bufCV[k * dim + innerCol] >> 24) & 0xFF) == 0);
+        }
+
+        // At distance r along the outer edge, continuous curve still has non-zero alpha
+        size_t rIdx = (size_t)r;
+        size_t edgeColAtR = kCorners[i].isRight ? (dim - 1 - rIdx) : rIdx;
+        uint32_t edgePxAtR = bufCV[outerRow * dim + edgeColAtR];
+        assert(((edgePxAtR >> 24) & 0xFF) > 0);
+
+        free(bufCV);
     }
 
     // 1c. Radius <= 23 pt (e.g. 23 pt, 16 pt): top corners on builtin screens are suppressed

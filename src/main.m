@@ -83,7 +83,15 @@ static void PinWindow(NSWindow *w) {
     add(conn(), space, (__bridge CFArrayRef)@[@(w.windowNumber)], 7);
 }
 
+static const CGFloat kContinuousCornerExtentFactor = 1.528665;
+
+static CGFloat CornerExtentForRadius(CGFloat r) {
+    if (r <= 0.0) return 0.0;
+    return ceil(r * kContinuousCornerExtentFactor);
+}
+
 static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
+    if (r <= 0.0) return nil;
     if (scale <= 0.0) scale = 1.0;
     NSString *key = [NSString stringWithFormat:@"%.1f_%.2f_%d", r, scale, cornerIdx];
     static NSCache<NSString *, id> *cache;
@@ -95,7 +103,8 @@ static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
     id cached = [cache objectForKey:key];
     if (cached) return cached;
 
-    size_t px = (size_t)ceil(r * scale);
+    CGFloat extent = CornerExtentForRadius(r);
+    size_t px = (size_t)ceil(extent * scale);
     if (px == 0) px = 1;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(NULL, px, px, 8, px * 4, cs,
@@ -105,16 +114,26 @@ static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
 
     CGContextScaleCTM(ctx, scale, scale);
     CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
-    CGContextFillRect(ctx, CGRectMake(0, 0, r, r));
+    CGContextFillRect(ctx, CGRectMake(0, 0, (CGFloat)px / scale, (CGFloat)px / scale));
 
-    CGRect ellipseRect = CGRectMake(
-        kCorners[cornerIdx].isRight ? -r : 0,
-        kCorners[cornerIdx].isTop   ? -r : 0,
-        2 * r,
-        2 * r
-    );
-    CGContextSetBlendMode(ctx, kCGBlendModeClear);
-    CGContextFillEllipseInRect(ctx, ellipseRect);
+    CGFloat fullSize = extent * 2.0 + 4.0;
+    CGFloat dx = kCorners[cornerIdx].isRight ? (extent - fullSize) : 0.0;
+    CGFloat dy = kCorners[cornerIdx].isTop   ? (extent - fullSize) : 0.0;
+
+    CGContextSaveGState(ctx);
+    CGContextSetBlendMode(ctx, kCGBlendModeDestinationOut);
+    CGContextTranslateCTM(ctx, dx, dy);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CALayer *maskLayer = [CALayer layer];
+    maskLayer.bounds = CGRectMake(0, 0, fullSize, fullSize);
+    maskLayer.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
+    maskLayer.cornerRadius = r;
+    maskLayer.cornerCurve = kCACornerCurveContinuous;
+    maskLayer.masksToBounds = NO;
+    [maskLayer renderInContext:ctx];
+    [CATransaction commit];
+    CGContextRestoreGState(ctx);
 
     CGImageRef imgRef = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
@@ -756,12 +775,13 @@ static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
     if (!_winPool) _winPool = [NSMutableArray new];
     NSRect f = s.frame;
     CGFloat scale = s.backingScaleFactor > 0.0 ? s.backingScaleFactor : 1.0;
+    CGFloat extent = CornerExtentForRadius(r);
 
     for (int i = 0; i < 4; i++) {
         if (!(activeCorners & kCorners[i].mask)) continue;
-        CGFloat x = kCorners[i].isRight ? (NSMaxX(f) - r) : f.origin.x;
-        CGFloat y = kCorners[i].isTop   ? (NSMaxY(f) - r) : f.origin.y;
-        NSRect rect = NSMakeRect(x, y, r, r);
+        CGFloat x = kCorners[i].isRight ? (NSMaxX(f) - extent) : f.origin.x;
+        CGFloat y = kCorners[i].isTop   ? (NSMaxY(f) - extent) : f.origin.y;
+        NSRect rect = NSMakeRect(x, y, extent, extent);
 
         if (_winPool.count > 0) {
             NSWindow *w = _winPool.lastObject;
@@ -791,7 +811,7 @@ static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
                                NSWindowCollectionBehaviorIgnoresCycle |
                                NSWindowCollectionBehaviorFullScreenAuxiliary;
 
-        CornerView *v = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, r, r)];
+        CornerView *v = [[CornerView alloc] initWithFrame:NSMakeRect(0, 0, extent, extent)];
         [v configureWithRadius:r scale:scale cornerIndex:i];
 
         w.contentView = v;
