@@ -688,7 +688,7 @@ void test_settings_readability_and_radius_23(void) {
     // 3. Verify footer quit button title, version label and hint label
     NSButton *quitBtn = FindButtonWithTitle(prefsWin.contentView, @"Quit Rounded Corners");
     assert(quitBtn != nil);
-    assert(HasTextContaining(prefsWin.contentView, @"v1.0") == YES);
+    assert(HasTextContaining(prefsWin.contentView, @"v1.0.1") == YES);
     assert(HasTextContaining(prefsWin.contentView, @"v2.0") == NO);
 
     NSTextField *hintLabel = [delegate valueForKey:@"_hintLabel"];

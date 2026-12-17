@@ -1135,7 +1135,7 @@ static id CornerImage(CGFloat r, CGFloat scale, int cornerIdx) {
     footer.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     footer.alignment = NSLayoutAttributeCenterY;
 
-    NSString *appVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0";
+    NSString *appVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.1";
     NSTextField *verLabel = [NSTextField labelWithString:[NSString stringWithFormat:@"v%@", appVer]];
     verLabel.font = [NSFont systemFontOfSize:11];
     verLabel.textColor = NSColor.tertiaryLabelColor;
